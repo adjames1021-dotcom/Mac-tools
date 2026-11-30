@@ -6,6 +6,8 @@ One native macOS app with 70 tools: a keyboard & mouse **macro recorder/player**
 
 **NEW tags**: tools added in the last two updates show a **NEW** tag in the sidebar and on Home until you open them for the first time. Tools added in later updates get the tag automatically.
 
+**Favorites**: click the ☆ next to a tool's title (or right-click it in the sidebar or on Home) to star it. Starred tools are listed in a **Favorites** section at the top of the sidebar and on Home; drag them in the sidebar to reorder.
+
 ## Getting started
 
 1. **Download** this repository (green **Code** button ▸ **Download ZIP**, then unzip it) or `git clone` it.

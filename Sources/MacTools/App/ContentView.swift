@@ -4,7 +4,10 @@ struct ContentView: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var updater = UpdateManager.shared
     @ObservedObject private var newTags = NewToolTags.shared
+    @ObservedObject private var favorites = Favorites.shared
     @State private var search = ""
+
+    private var favoriteTools: [ToolID] { favorites.tools.filter(matches) }
 
     private var sections: [(category: ToolCategory, tools: [ToolID])] {
         ToolCategory.allCases.compactMap { (category: ToolCategory) -> (category: ToolCategory, tools: [ToolID])? in
@@ -23,19 +26,21 @@ struct ContentView: View {
     var body: some View {
         NavigationSplitView {
             List(selection: $appState.selection) {
+                if !favoriteTools.isEmpty {
+                    Section("Favorites") {
+                        ForEach(favoriteTools) { tool in
+                            sidebarRow(tool)
+                        }
+                        .onMove { source, destination in
+                            // Only reorder when the list isn't filtered, so offsets match Favorites.tools.
+                            if search.isEmpty { favorites.move(from: source, to: destination) }
+                        }
+                    }
+                }
                 ForEach(sections, id: \.category) { section in
                     Section(section.category.rawValue) {
                         ForEach(section.tools) { tool in
-                            Label {
-                                HStack(spacing: 6) {
-                                    Text(tool.title)
-                                    if newTags.isNew(tool) { NewTag() }
-                                }
-                            } icon: {
-                                Image(systemName: tool.icon)
-                            }
-                            .badge(tool == .updates && (updater.updateAvailable || updater.phase == .ready) ? Text("New") : nil)
-                            .tag(tool)
+                            sidebarRow(tool)
                         }
                     }
                 }
@@ -58,6 +63,20 @@ struct ContentView: View {
         }
         .overlay { SnowOverlay() }
     }
+
+    private func sidebarRow(_ tool: ToolID) -> some View {
+        Label {
+            HStack(spacing: 6) {
+                Text(tool.title)
+                if newTags.isNew(tool) { NewTag() }
+            }
+        } icon: {
+            Image(systemName: tool.icon)
+        }
+        .badge(tool == .updates && (updater.updateAvailable || updater.phase == .ready) ? Text("New") : nil)
+        .tag(tool)
+        .contextMenu { FavoriteMenuItem(tool: tool) }
+    }
 }
 
 struct HomeView: View {
@@ -67,6 +86,7 @@ struct HomeView: View {
     #endif
     @ObservedObject private var christmas = ChristmasManager.shared
     @ObservedObject private var newTags = NewToolTags.shared
+    @ObservedObject private var favorites = Favorites.shared
 
     private let columns = [GridItem(.adaptive(minimum: 210), spacing: 12)]
 
@@ -88,12 +108,23 @@ struct HomeView: View {
                 }
             }
             #endif
+            if !favorites.tools.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    Label("Favorites", systemImage: "star.fill").font(.title3.bold())
+                    LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                        ForEach(favorites.tools) { tool in
+                            ToolCard(tool: tool, isNew: newTags.isNew(tool), isFavorite: true) { appState.selection = tool }
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            }
             ForEach(ToolCategory.allCases.filter { c in c != .general && ToolID.visible.contains { $0.category == c } }) { category in
                 VStack(alignment: .leading, spacing: 8) {
                     Text(category.rawValue).font(.title3.bold())
                     LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                         ForEach(ToolID.visible.filter { $0.category == category }) { tool in
-                            ToolCard(tool: tool, isNew: newTags.isNew(tool)) { appState.selection = tool }
+                            ToolCard(tool: tool, isNew: newTags.isNew(tool), isFavorite: favorites.contains(tool)) { appState.selection = tool }
                         }
                     }
                 }
@@ -126,6 +157,7 @@ private struct QuickStat: View {
 private struct ToolCard: View {
     let tool: ToolID
     let isNew: Bool
+    let isFavorite: Bool
     let action: () -> Void
     @State private var hovering = false
 
@@ -145,7 +177,12 @@ private struct ToolCard: View {
                         .multilineTextAlignment(.leading)
                 }
                 Spacer(minLength: 0)
-                if isNew { NewTag() }
+                VStack(alignment: .trailing, spacing: 4) {
+                    if isFavorite {
+                        Image(systemName: "star.fill").font(.caption).foregroundStyle(Color.yellow)
+                    }
+                    if isNew { NewTag() }
+                }
             }
             .padding(10)
             .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
@@ -157,5 +194,6 @@ private struct ToolCard: View {
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .contextMenu { FavoriteMenuItem(tool: tool) }
     }
 }

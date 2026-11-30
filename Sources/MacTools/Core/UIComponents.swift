@@ -48,6 +48,7 @@ struct ToolHeader: View {
                 Text(tool.summary).foregroundStyle(.secondary)
             }
             Spacer()
+            if tool != .home { FavoriteButton(tool: tool) }
         }
     }
 }
