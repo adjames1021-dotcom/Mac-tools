@@ -521,6 +521,10 @@ struct AppUninstallerView: View {
         for i in model.related.indices { model.related[i].selected = value }
     }
 
+    private func setAllLeftovers(_ value: Bool) {
+        for i in model.leftovers.indices { model.leftovers[i].selected = value }
+    }
+
     private var leftoversTab: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
@@ -537,6 +541,10 @@ struct AppUninstallerView: View {
                 let selected = model.leftovers.filter { $0.selected }
                 Text("\(selected.count) selected · \(Format.bytes(selected.reduce(Int64(0)) { $0 + $1.size }))")
                     .foregroundStyle(.secondary)
+                Button("Select All") { setAllLeftovers(true) }
+                    .disabled(model.leftovers.isEmpty || model.scanningLeftovers)
+                Button("Deselect All") { setAllLeftovers(false) }
+                    .disabled(selected.isEmpty || model.scanningLeftovers)
                 Button("Move Selected to Trash") { confirmLeftovers = true }
                     .disabled(selected.isEmpty)
             }
