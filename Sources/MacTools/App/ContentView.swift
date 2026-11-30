@@ -5,6 +5,7 @@ struct ContentView: View {
     @ObservedObject private var updater = UpdateManager.shared
     @ObservedObject private var newTags = NewToolTags.shared
     @ObservedObject private var favorites = Favorites.shared
+    @Environment(\.openWindow) private var openWindow
     @State private var search = ""
 
     private var favoriteTools: [ToolID] { favorites.tools.filter(matches) }
@@ -62,6 +63,11 @@ struct ContentView: View {
             }
         }
         .overlay { SnowOverlay() }
+        .onAppear {
+            // Lets the Dock icon reopen the window after it's been closed (see AppDelegate).
+            let open = openWindow
+            AppState.shared.openMainWindow = { open(id: "main") }
+        }
     }
 
     private func sidebarRow(_ tool: ToolID) -> some View {

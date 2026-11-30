@@ -72,6 +72,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         #endif
     }
 
+    /// Clicking the Dock icon (or opening MacTools again from Finder/Spotlight) while it's already running.
+    /// SwiftUI's default does nothing when the menu bar icon counts as a visible window, and can leave the
+    /// real window hidden, minimized or behind other apps, so bring the existing window back or open one.
+    func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
+        if AppState.mainWindow != nil || AppState.shared.openMainWindow != nil {
+            AppState.showMainWindow(openWindow: AppState.shared.openMainWindow)
+            return false
+        }
+        return true  // no window and no way to open one yet: let SwiftUI open its default window
+    }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool {
         #if LITE
         true
@@ -105,6 +116,9 @@ final class AppState: ObservableObject {
         }
     }
 
+    /// Opens a new main window. Set by ContentView, which has SwiftUI's openWindow action.
+    var openMainWindow: (() -> Void)?
+
     private init() {
         let raw = UserDefaults.standard.string(forKey: "selectedTool") ?? ""
         selection = ToolID(rawValue: raw).flatMap { ToolID.visible.contains($0) ? $0 : nil } ?? .home
@@ -114,13 +128,26 @@ final class AppState: ObservableObject {
 
     /// Brings the main window to the front (opening one if needed).
     static func showMainWindow(openWindow: (() -> Void)? = nil) {
+        if NSApp.isHidden { NSApp.unhide(nil) }
         NSApp.activate(ignoringOtherApps: true)
-        if let window = NSApp.windows.first(where: { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }) {
+        if let window = mainWindow {
             if window.isMiniaturized { window.deminiaturize(nil) }
             window.makeKeyAndOrderFront(nil)
         } else {
             openWindow?()
+            // A new window can open behind other apps' windows; bring it forward once it exists.
+            DispatchQueue.main.async {
+                NSApp.activate(ignoringOtherApps: true)
+                AppState.mainWindow?.makeKeyAndOrderFront(nil)
+            }
         }
+    }
+
+    /// The open MacTools window (visible or minimized), if there is one. SwiftUI names the
+    /// windows of the "main" WindowGroup "main-…"; menu bar and panel windows can't become main.
+    static var mainWindow: NSWindow? {
+        let open = NSApp.windows.filter { $0.canBecomeMain && ($0.isVisible || $0.isMiniaturized) }
+        return open.first { $0.identifier?.rawValue.hasPrefix("main") == true } ?? open.first
     }
 }
 
