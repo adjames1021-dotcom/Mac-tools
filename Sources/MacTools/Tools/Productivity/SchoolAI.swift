@@ -89,6 +89,18 @@ enum SchoolPrompt {
         """
     }
 
+    /// For models without schema-enforced output (DeepSeek): the exact JSON shape to answer with.
+    static let jsonInstructions = """
+    Answer with a single json object and nothing else, in exactly this shape (every field present, "" when unknown):
+    {"items": [{"title": "Lab report: enzymes", "course": "AP Biology", "source": "Google Classroom", "status": "todo", \
+    "due": "2026-12-08T23:59", "kind": "lab", "impact": "medium", "weight": "Labs = 20% of grade", "points": "25 pts", \
+    "url": "https://classroom.google.com/c/abc/a/def/details", "notes": "", "posted": "2026-12-01", "fromStream": false}], \
+    "warnings": []}
+    source is one of "Google Classroom", "Infinite Campus", "Both", "Other". status is one of "todo", "missing", "done". \
+    kind is one of "test", "quiz", "project", "essay", "lab", "assignment", "homework", "reading", "classwork", "other". \
+    impact is one of "major", "high", "medium", "low", "minimal". fromStream is true or false.
+    """
+
     /// Everything scraped this sync, as one message.
     static func render(_ pages: [ScrapedPage]) -> String {
         var out = "Here is everything scraped from the student's school sites. Build the list.\n"
@@ -120,6 +132,36 @@ struct AIItem: Decodable {
     let notes: String
     let posted: String
     let fromStream: Bool
+
+    private enum CodingKeys: String, CodingKey {
+        case title, course, source, status, due, kind, impact, weight, points, url, notes, posted, fromStream
+    }
+
+    // Missing or null fields become empty, so one sloppy field (possible from models that don't enforce the
+    // schema, like DeepSeek) doesn't throw away the whole list. Numbers are accepted where text is expected.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func text(_ key: CodingKeys) -> String {
+            if let value = try? c.decodeIfPresent(String.self, forKey: key) { return value }
+            if let value = try? c.decodeIfPresent(Double.self, forKey: key) {
+                return value == value.rounded() ? String(Int(value)) : String(value)
+            }
+            return ""
+        }
+        title = text(.title)
+        course = text(.course)
+        source = text(.source)
+        status = text(.status)
+        due = text(.due)
+        kind = text(.kind)
+        impact = text(.impact)
+        weight = text(.weight)
+        points = text(.points)
+        url = text(.url)
+        notes = text(.notes)
+        posted = text(.posted)
+        fromStream = (try? c.decodeIfPresent(Bool.self, forKey: .fromStream)) ?? false
+    }
 }
 
 struct AIOutput {
@@ -149,6 +191,8 @@ enum AIError: LocalizedError {
                 return "\(provider.companyName) refused the request\(detail)."
             case 404:
                 return "\(provider.companyName) doesn't recognise the model name. Pick another model under Setup\(detail)."
+            case 402:
+                return "Your \(provider.companyName) account is out of credit. Top it up\(provider == .deepSeek ? " at platform.deepseek.com" : ""), or switch AI under Setup."
             case 429 where type == "insufficient_quota":
                 return "Your OpenAI account is out of credit. Add billing at platform.openai.com, or switch to Claude under Setup."
             case 429:
@@ -286,6 +330,23 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
                 body["fallbacks"] = "default"
             }
+        case .deepSeek:
+            // OpenAI-style API. Its JSON mode guarantees valid JSON but not the schema, so the schema goes in the
+            // instructions and the answer is decoded leniently.
+            guard let url = URL(string: "https://api.deepseek.com/chat/completions") else { return nil }
+            request = URLRequest(url: url)
+            request.setValue("Bearer \(apiKey)", forHTTPHeaderField: "Authorization")
+            let messages: [[String: Any]] = [
+                ["role": "system", "content": system + "\n\n" + SchoolPrompt.jsonInstructions],
+                ["role": "user", "content": payload],
+            ]
+            body = [
+                "model": model,
+                "stream": true,
+                "messages": messages,
+                "response_format": ["type": "json_object"],
+                "max_tokens": 100_000,   // thinking and the answer together
+            ]
         case .openAI:
             guard let url = URL(string: "https://api.openai.com/v1/chat/completions") else { return nil }
             request = URLRequest(url: url)
@@ -421,7 +482,7 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
               let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else { return }
         switch provider {
         case .claude: handleClaude(event)
-        case .openAI: handleOpenAI(event)
+        case .openAI, .deepSeek: handleOpenAI(event)
         }
     }
 
@@ -460,6 +521,11 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if let delta = choice["delta"] as? [String: Any] {
             if let piece = delta["content"] as? String { append(piece) }
             if let piece = delta["refusal"] as? String { refusal += piece }
+            // DeepSeek streams its thinking separately; count it so progress keeps moving.
+            if let piece = delta["reasoning_content"] as? String, !piece.isEmpty {
+                thinking += piece.count
+                reportProgress()
+            }
         }
         if let reason = choice["finish_reason"] as? String { stopReason = reason }
     }
@@ -499,6 +565,14 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private struct Answer: Decodable {
         let items: [AIItem]
         let warnings: [String]
+
+        private enum CodingKeys: String, CodingKey { case items, warnings }
+
+        init(from decoder: Decoder) throws {
+            let c = try decoder.container(keyedBy: CodingKeys.self)
+            items = try c.decode([AIItem].self, forKey: .items)
+            warnings = (try? c.decodeIfPresent([String].self, forKey: .warnings)) ?? []
+        }
     }
 
     private func finishParsing() {
@@ -508,6 +582,10 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
         if stopReason == "max_tokens" || stopReason == "length" {
             deliver(.failure(AIError.cutOff))
+            return
+        }
+        if stopReason == "insufficient_system_resource" {
+            retryOrFail(AIError.http(provider: provider, status: 503, message: "not enough capacity right now", type: ""), retryable: true)
             return
         }
         var json = text.trimmed
@@ -520,7 +598,8 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 deliver(.failure(AIError.local("\(model)'s answer couldn't be read as a list. Try again, or pick a larger model.")))
                 return
             }
-            deliver(.failure(AIError.unreadable))
+            // DeepSeek's JSON mode can return blank text when the model strays from JSON; one more try usually works.
+            retryOrFail(AIError.unreadable, retryable: provider == .deepSeek)
             return
         }
         deliver(.success(AIOutput(items: answer.items, warnings: answer.warnings, servedBy: servedBy, characters: received)))

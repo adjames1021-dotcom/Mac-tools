@@ -323,7 +323,7 @@ enum SchoolDates {
 // MARK: - Settings & saved data
 
 enum AIProvider: String, Codable, CaseIterable, Identifiable {
-    case claude, openAI
+    case claude, openAI, deepSeek
 
     var id: String { rawValue }
 
@@ -331,6 +331,7 @@ enum AIProvider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .claude: return "Claude (Anthropic)"
         case .openAI: return "ChatGPT (OpenAI)"
+        case .deepSeek: return "DeepSeek"
         }
     }
 
@@ -338,13 +339,14 @@ enum AIProvider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .claude: return "school-todo-anthropic-api-key"
         case .openAI: return "school-todo-openai-api-key"
+        case .deepSeek: return "school-todo-deepseek-api-key"
         }
     }
 
     var keyPlaceholder: String {
         switch self {
         case .claude: return "sk-ant-…"
-        case .openAI: return "sk-…"
+        case .openAI, .deepSeek: return "sk-…"
         }
     }
 
@@ -352,6 +354,7 @@ enum AIProvider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .claude: return URL(string: "https://console.anthropic.com/settings/keys")!
         case .openAI: return URL(string: "https://platform.openai.com/api-keys")!
+        case .deepSeek: return URL(string: "https://platform.deepseek.com/api_keys")!
         }
     }
 
@@ -359,6 +362,7 @@ enum AIProvider: String, Codable, CaseIterable, Identifiable {
         switch self {
         case .claude: return "Anthropic"
         case .openAI: return "OpenAI"
+        case .deepSeek: return "DeepSeek"
         }
     }
 }
@@ -371,6 +375,21 @@ struct SchoolModelChoice: Identifiable {
 enum SchoolModels {
     static let claudeDefault = "claude-opus-5-5"
     static let openAIDefault = "gpt-5.6"
+    static let deepSeekDefault = "deepseek-flash"
+
+    static let deepSeek: [SchoolModelChoice] = [
+        SchoolModelChoice(id: "deepseek-flash", name: "DeepSeek Flash – cheapest, about 1–3¢ a sync"),
+        SchoolModelChoice(id: "deepseek-v4-pro", name: "DeepSeek V4 Pro – more accurate, about 4× the price"),
+    ]
+
+    /// The model to use for a provider when none is chosen.
+    static func defaultModel(for provider: AIProvider) -> String {
+        switch provider {
+        case .claude: return claudeDefault
+        case .openAI: return openAIDefault
+        case .deepSeek: return deepSeekDefault
+        }
+    }
 
     /// Local models run with Ollama (ollama.com) on this Mac. They need a long context window to read a sync.
     static let localDefault = "qwen3.5:9b"
@@ -455,6 +474,7 @@ struct SchoolSettings: Codable, Equatable {
     var provider = AIProvider.claude
     var claudeModel = SchoolModels.claudeDefault
     var openAIModel = SchoolModels.openAIDefault
+    var deepSeekModel = SchoolModels.deepSeekDefault
     /// Sync with a model running on this Mac (Ollama) instead of Claude or ChatGPT.
     var useLocalModel = false
     var localModel = SchoolModels.localDefault
@@ -475,8 +495,18 @@ struct SchoolSettings: Codable, Equatable {
 
     var model: String {
         if useLocalModel { return localModelName }
-        let id = (provider == .claude ? claudeModel : openAIModel).trimmed
-        return id.isEmpty ? (provider == .claude ? SchoolModels.claudeDefault : SchoolModels.openAIDefault) : id
+        return model(for: provider)
+    }
+
+    /// The model chosen for a provider (its default when the field is empty).
+    func model(for provider: AIProvider) -> String {
+        let id: String
+        switch provider {
+        case .claude: id = claudeModel.trimmed
+        case .openAI: id = openAIModel.trimmed
+        case .deepSeek: id = deepSeekModel.trimmed
+        }
+        return id.isEmpty ? SchoolModels.defaultModel(for: provider) : id
     }
 
     var localModelName: String {
@@ -496,7 +526,11 @@ struct SchoolSettings: Codable, Equatable {
     /// Who builds the list, for progress messages.
     var engineName: String {
         if useLocalModel { return localModelName }
-        return provider == .claude ? "Claude" : "ChatGPT"
+        switch provider {
+        case .claude: return "Claude"
+        case .openAI: return "ChatGPT"
+        case .deepSeek: return "DeepSeek"
+        }
     }
 
     init() {}
@@ -516,6 +550,7 @@ struct SchoolSettings: Codable, Equatable {
         provider = (try? c.decodeIfPresent(AIProvider.self, forKey: .provider)) ?? d.provider
         claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
         openAIModel = try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? d.openAIModel
+        deepSeekModel = try c.decodeIfPresent(String.self, forKey: .deepSeekModel) ?? d.deepSeekModel
         useLocalModel = try c.decodeIfPresent(Bool.self, forKey: .useLocalModel) ?? d.useLocalModel
         localModel = try c.decodeIfPresent(String.self, forKey: .localModel) ?? d.localModel
         localServer = try c.decodeIfPresent(String.self, forKey: .localServer) ?? d.localServer

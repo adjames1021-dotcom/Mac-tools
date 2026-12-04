@@ -98,7 +98,7 @@ MacTools also has a **menu bar icon** (🔧) for quick start/stop, and it keeps 
 - **Keyboard Cleaner**: locks the keyboard (and optionally the trackpad) for a while so you can wipe it.
 
 ### Productivity
-- **School To-Do**: one to-do list built from **Google Classroom** and **Infinite Campus**, organized by AI (**Claude** or **ChatGPT**, your choice).
+- **School To-Do**: one to-do list built from **Google Classroom** and **Infinite Campus**, organized by AI (**Claude**, **ChatGPT** or **DeepSeek**, your choice – DeepSeek Flash costs about 1–3¢ a sync).
   - Reads your Classroom To-do pages (assigned, missing, done), each class's **Stream** for announcements that need doing ("test Friday", "bring the permission slip"), and your Infinite Campus assignments, scores and grade categories. No Google Classroom API or school admin setup needed.
   - Work goes into separate **To-Do**, **Missing** and **Done** lists, **grouped by class**. Inside each class, the work that **counts most toward your grade** comes first (from Infinite Campus category weights and points, or estimated from the kind of work), or switch to soonest due first.
   - Each item links straight to the assignment when the site has a link, and **what you check off is remembered** across syncs.

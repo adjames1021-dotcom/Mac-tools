@@ -794,6 +794,14 @@ struct SchoolSetupView: View {
                     ForEach(SchoolModels.claude) { model in Text(model.name).tag(model.id) }
                 }
                 .frame(maxWidth: 420)
+            case .deepSeek:
+                Picker("Model", selection: $planner.settings.deepSeekModel) {
+                    ForEach(SchoolModels.deepSeek) { model in Text(model.name).tag(model.id) }
+                }
+                .frame(maxWidth: 420)
+                Text("Prices are lower outside DeepSeek's peak hours (weekdays 01:00–04:00 and 06:00–10:00 UTC), when they're halved.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
             case .openAI:
                 HStack {
                     Text("Model")

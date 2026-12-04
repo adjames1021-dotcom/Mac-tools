@@ -416,10 +416,25 @@ struct ManagementAIKeys: Codable {
     var provider = AIProvider.claude
     var claudeKey = ""
     var openAIKey = ""
+    /// Optional so files saved before DeepSeek was added still load.
+    var deepSeekKey: String?
     static let file = "management-ai-keys.json"
 
-    func key(_ p: AIProvider) -> String { p == .claude ? claudeKey : openAIKey }
-    mutating func setKey(_ k: String, _ p: AIProvider) { if p == .claude { claudeKey = k } else { openAIKey = k } }
+    func key(_ p: AIProvider) -> String {
+        switch p {
+        case .claude: return claudeKey
+        case .openAI: return openAIKey
+        case .deepSeek: return deepSeekKey ?? ""
+        }
+    }
+
+    mutating func setKey(_ k: String, _ p: AIProvider) {
+        switch p {
+        case .claude: claudeKey = k
+        case .openAI: openAIKey = k
+        case .deepSeek: deepSeekKey = k
+        }
+    }
 }
 
 enum ManagementAI {
@@ -495,7 +510,7 @@ struct ManagementInspectorView: View {
                 Picker("", selection: $keys.provider) {
                     ForEach(AIProvider.allCases) { Text($0.shortName).tag($0) }
                 }
-                .labelsHidden().pickerStyle(.segmented).frame(width: 170)
+                .labelsHidden().pickerStyle(.segmented).frame(width: 250)
                 TextField("\(keys.provider.shortName) API key (\(keys.provider.keyPlaceholder))",
                           text: Binding(get: { keys.key(keys.provider) }, set: { keys.setKey($0.trimmed, keys.provider) }))
                     .textFieldStyle(.roundedBorder)
@@ -527,7 +542,7 @@ struct ManagementInspectorView: View {
         aiText = ""
         let p = keys.provider
         InspectorAI.ask(provider: p, system: ManagementAI.system, user: ManagementAI.prompt(sections),
-                        apiKey: keys.key(p), model: p == .claude ? SchoolModels.claudeDefault : SchoolModels.openAIDefault) { result in
+                        apiKey: keys.key(p), model: SchoolModels.defaultModel(for: p)) { result in
             aiBusy = false
             switch result {
             case .success(let text): aiText = text

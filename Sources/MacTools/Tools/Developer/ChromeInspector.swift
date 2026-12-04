@@ -1285,10 +1285,7 @@ enum InspectorAI {
 
     /// The model chosen under School To-Do ▸ Setup for this provider.
     static func model(for provider: AIProvider) -> String {
-        let settings = SchoolPlanner.shared.settings
-        let id = (provider == .claude ? settings.claudeModel : settings.openAIModel).trimmed
-        if !id.isEmpty { return id }
-        return provider == .claude ? SchoolModels.claudeDefault : SchoolModels.openAIDefault
+        SchoolPlanner.shared.settings.model(for: provider)
     }
 
     private static func supportsServerFallback(_ model: String) -> Bool {
@@ -1324,8 +1321,10 @@ enum InspectorAI {
                 request.setValue("server-side-fallback-2026-07-01", forHTTPHeaderField: "anthropic-beta")
                 body["fallbacks"] = "default"
             }
-        case .openAI:
-            request = URLRequest(url: URL(string: "https://api.openai.com/v1/chat/completions")!)
+        case .openAI, .deepSeek:
+            // DeepSeek uses the same request format as OpenAI.
+            let endpoint = provider == .deepSeek ? "https://api.deepseek.com/chat/completions" : "https://api.openai.com/v1/chat/completions"
+            request = URLRequest(url: URL(string: endpoint)!)
             request.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
             body = [
                 "model": chosenModel,
@@ -1392,7 +1391,7 @@ enum InspectorAI {
             let content = (object["content"] as? [[String: Any]]) ?? []
             text = content.compactMap { $0["type"] as? String == "text" ? $0["text"] as? String : nil }.joined()
             cutOff = stop == "max_tokens"
-        case .openAI:
+        case .openAI, .deepSeek:
             guard let choice = (object["choices"] as? [[String: Any]])?.first,
                   let message = choice["message"] as? [String: Any] else { return .failure(InspectorAIError.unreadable) }
             if let refusal = message["refusal"] as? String, !refusal.isEmpty { return .failure(InspectorAIError.declined(refusal)) }

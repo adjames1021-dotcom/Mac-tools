@@ -1,11 +1,12 @@
 import SwiftUI
 
 extension AIProvider {
-    /// A short name for buttons: "Claude" or "ChatGPT".
+    /// A short name for buttons: "Claude", "ChatGPT" or "DeepSeek".
     var shortName: String {
         switch self {
         case .claude: return "Claude"
         case .openAI: return "ChatGPT"
+        case .deepSeek: return "DeepSeek"
         }
     }
 }
@@ -27,7 +28,7 @@ struct AIProviderBar: View {
                 }
                 .labelsHidden()
                 .pickerStyle(.segmented)
-                .frame(width: 170)
+                .frame(width: 250)
                 if planner.hasKey(provider) {
                     Label("Key saved", systemImage: "key.fill").font(.caption).foregroundColor(.green)
                     Button("Change") { startEditing() }.controlSize(.small)
