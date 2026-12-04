@@ -372,6 +372,18 @@ enum SchoolModels {
     static let claudeDefault = "claude-opus-5-5"
     static let openAIDefault = "gpt-5.6"
 
+    /// Local models run with Ollama (ollama.com) on this Mac. They need a long context window to read a sync.
+    static let localDefault = "qwen3.5:9b"
+    static let localServerDefault = "http://127.0.0.1:11434"
+
+    static let local: [SchoolModelChoice] = [
+        SchoolModelChoice(id: "qwen3.5:9b", name: "Qwen 3.5 9B – 16 GB Macs (about 7 GB download)"),
+        SchoolModelChoice(id: "gemma4:12b", name: "Gemma 4 12B – 16 GB Macs (tight) or more"),
+        SchoolModelChoice(id: "gpt-oss:20b", name: "gpt-oss 20B – 24 GB Macs or more"),
+        SchoolModelChoice(id: "gemma4:26b", name: "Gemma 4 26B – 32 GB Macs or more"),
+        SchoolModelChoice(id: "qwen3.5:27b", name: "Qwen 3.5 27B – 32 GB Macs or more, most accurate"),
+    ]
+
     static let claude: [SchoolModelChoice] = [
         SchoolModelChoice(id: "claude-opus-5-5", name: "Claude Opus 5.5 – most accurate"),
         SchoolModelChoice(id: "claude-sonnet-5-5", name: "Claude Sonnet 5.5 – faster, about half the price"),
@@ -443,6 +455,10 @@ struct SchoolSettings: Codable, Equatable {
     var provider = AIProvider.claude
     var claudeModel = SchoolModels.claudeDefault
     var openAIModel = SchoolModels.openAIDefault
+    /// Sync with a model running on this Mac (Ollama) instead of Claude or ChatGPT.
+    var useLocalModel = false
+    var localModel = SchoolModels.localDefault
+    var localServer = SchoolModels.localServerDefault
     var doneLookbackDays = 14
     var autoSyncHours = 0
     var extraPages: [String] = []
@@ -458,8 +474,29 @@ struct SchoolSettings: Codable, Equatable {
     var reminderHour = 19
 
     var model: String {
+        if useLocalModel { return localModelName }
         let id = (provider == .claude ? claudeModel : openAIModel).trimmed
         return id.isEmpty ? (provider == .claude ? SchoolModels.claudeDefault : SchoolModels.openAIDefault) : id
+    }
+
+    var localModelName: String {
+        let id = localModel.trimmed
+        return id.isEmpty ? SchoolModels.localDefault : id
+    }
+
+    /// Ollama's address; anything unreadable falls back to the default.
+    var localServerURL: URL {
+        var text = localServer.trimmed
+        if !text.isEmpty && !text.contains("://") { text = "http://" + text }
+        while text.hasSuffix("/") { text.removeLast() }
+        if let url = URL(string: text), url.host != nil { return url }
+        return URL(string: SchoolModels.localServerDefault)!
+    }
+
+    /// Who builds the list, for progress messages.
+    var engineName: String {
+        if useLocalModel { return localModelName }
+        return provider == .claude ? "Claude" : "ChatGPT"
     }
 
     init() {}
@@ -479,6 +516,9 @@ struct SchoolSettings: Codable, Equatable {
         provider = (try? c.decodeIfPresent(AIProvider.self, forKey: .provider)) ?? d.provider
         claudeModel = try c.decodeIfPresent(String.self, forKey: .claudeModel) ?? d.claudeModel
         openAIModel = try c.decodeIfPresent(String.self, forKey: .openAIModel) ?? d.openAIModel
+        useLocalModel = try c.decodeIfPresent(Bool.self, forKey: .useLocalModel) ?? d.useLocalModel
+        localModel = try c.decodeIfPresent(String.self, forKey: .localModel) ?? d.localModel
+        localServer = try c.decodeIfPresent(String.self, forKey: .localServer) ?? d.localServer
         doneLookbackDays = try c.decodeIfPresent(Int.self, forKey: .doneLookbackDays) ?? d.doneLookbackDays
         autoSyncHours = try c.decodeIfPresent(Int.self, forKey: .autoSyncHours) ?? d.autoSyncHours
         extraPages = try c.decodeIfPresent([String].self, forKey: .extraPages) ?? d.extraPages
@@ -557,6 +597,8 @@ final class SchoolPlanner: ObservableObject {
     private static let listFile = "school-todo.json"
     private static let checkedFile = "school-todo-checked.json"
     private static let changesFile = "school-todo-changes.json"
+    /// The last pages and instructions sent to the AI, kept so a local model can be tested on them later.
+    private static let lastInputFile = "school-todo-last-ai-input.json"
     private static let campusUserAccount = "school-todo-campus-username"
     private static let campusPasswordAccount = "school-todo-campus-password"
 
@@ -583,6 +625,26 @@ final class SchoolPlanner: ObservableObject {
     @Published private(set) var needsSignIn: [SchoolSource: String] = [:]
     /// The exact text sent to the AI last time (shown under Setup for troubleshooting).
     @Published private(set) var lastPayload = ""
+    private var lastSystem = ""
+    /// When the pages in `lastPayload` were read.
+    @Published private(set) var lastPayloadDate: Date?
+    @Published private(set) var localTest: LocalModelTest = .idle
+    @Published private(set) var ollama: OllamaCheck = .unknown
+    private var testOrganizer: AIOrganizer?
+
+    enum LocalModelTest: Equatable {
+        case idle
+        case running(String)
+        case finished(LocalTestReport)
+        case failed(String)
+    }
+
+    enum OllamaCheck: Equatable {
+        case unknown
+        case checking
+        case running(models: [String])
+        case notRunning(String)
+    }
     @Published private(set) var keyStatus: [AIProvider: Bool] = [:]
     @Published private(set) var campusLookup: CampusLookup = .idle
 
@@ -611,6 +673,11 @@ final class SchoolPlanner: ObservableObject {
         saved = DataStore.load(SchoolSaved.self, from: Self.listFile) ?? SchoolSaved()
         checked = DataStore.load([String: Date].self, from: Self.checkedFile) ?? [:]
         changes = DataStore.load(SchoolChanges.self, from: Self.changesFile) ?? SchoolChanges()
+        if let input = DataStore.load(LastAIInput.self, from: Self.lastInputFile) {
+            lastPayload = input.payload
+            lastSystem = input.system
+            lastPayloadDate = input.date
+        }
         // Remember whether keys exist without touching the keychain at launch.
         for provider in AIProvider.allCases {
             keyStatus[provider] = UserDefaults.standard.bool(forKey: "schoolTodoHasKey.\(provider.rawValue)")
@@ -634,6 +701,9 @@ final class SchoolPlanner: ObservableObject {
     // MARK: Keys and logins
 
     func hasKey(_ provider: AIProvider) -> Bool { keyStatus[provider] ?? false }
+
+    /// A key for the chosen AI, or a local model (which needs none).
+    var canSync: Bool { settings.useLocalModel || hasKey(settings.provider) }
 
     func apiKey(_ provider: AIProvider) -> String? {
         if let key = keyCache[provider] { return key }
@@ -985,7 +1055,7 @@ final class SchoolPlanner: ObservableObject {
     }
 
     private func autoSyncIfDue() {
-        guard settings.autoSyncHours > 0, hasKey(settings.provider), hasSources, !isSyncing else { return }
+        guard settings.autoSyncHours > 0, canSync, hasSources, !isSyncing else { return }
         let interval = Double(settings.autoSyncHours) * 3600
         if let last = saved.lastSync, Date().timeIntervalSince(last) < interval { return }
         if let attempt = lastAttempt, Date().timeIntervalSince(attempt) < min(interval, 3600) { return }
@@ -994,7 +1064,7 @@ final class SchoolPlanner: ObservableObject {
 
     /// Called when the sign-in browser closes: carry on if a sync was waiting for a sign-in.
     func signInWindowClosed() {
-        guard !isSyncing, hasKey(settings.provider), hasSources else { return }
+        guard !isSyncing, canSync, hasSources else { return }
         if !needsSignIn.isEmpty || saved.lastSync == nil { sync() }
     }
 
@@ -1055,9 +1125,13 @@ final class SchoolPlanner: ObservableObject {
         lastAttempt = Date()
         notice = ""
         let provider = settings.provider
-        guard let key = apiKey(provider), !key.isEmpty else {
-            fail("Add your \(provider.companyName) API key under Setup first.")
-            return
+        var key = ""
+        if !settings.useLocalModel {
+            guard let stored = apiKey(provider), !stored.isEmpty else {
+                fail("Add your \(provider.companyName) API key under Setup first.")
+                return
+            }
+            key = stored
         }
         let jobs = makeJobs()
         var preWarnings: [String] = []
@@ -1169,6 +1243,9 @@ final class SchoolPlanner: ObservableObject {
         let system = SchoolPrompt.system(lookbackDays: settings.doneLookbackDays, knownCourses: courses,
                                          quarter: promptQuarter.map { (name: $0.name, start: $0.start, end: $0.end) })
         lastPayload = payload
+        lastSystem = system
+        lastPayloadDate = Date()
+        DataStore.save(LastAIInput(system: system, payload: payload, date: Date()), to: Self.lastInputFile)
         let day = String(ISO8601DateFormatter().string(from: Date()).prefix(10))
         let hash = SHA256.hash(data: Data((payload + system + settings.model + day).utf8))
             .map { String(format: "%02x", $0) }.joined()
@@ -1184,13 +1261,14 @@ final class SchoolPlanner: ObservableObject {
         }
 
         let provider = settings.provider
-        let name = provider == .claude ? "Claude" : "ChatGPT"
+        let name = settings.engineName
         let pageWord = report.pages.count == 1 ? "page" : "pages"
         phase = .working("\(name) is reading \(report.pages.count) \(pageWord) and sorting your work…")
         // Reading/thinking takes 60–80% of the bar; writing the answer takes the rest.
         setProgress(0.6, stepEnd: 0.8)
         let expected = Double(max(4_000, saved.answerLength, saved.items.count * 380))
-        let organizer = AIOrganizer(provider: provider, apiKey: key, model: settings.model, system: system, payload: payload)
+        let organizer = AIOrganizer(provider: provider, apiKey: key, model: settings.model, system: system, payload: payload,
+                                    localServer: settings.useLocalModel ? settings.localServerURL : nil)
         self.organizer = organizer
         organizer.start(progress: { [weak self] chars in
             guard let self = self, self.isSyncing else { return }
@@ -1269,5 +1347,184 @@ final class SchoolPlanner: ObservableObject {
 
     private func persist() {
         DataStore.save(saved, to: Self.listFile)
+    }
+
+    // MARK: Local model (Ollama)
+
+    /// Asks Ollama which models are installed.
+    func checkOllama() {
+        ollama = .checking
+        let url = settings.localServerURL.appendingPathComponent("api/tags")
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 5
+        URLSession.shared.dataTask(with: request) { [weak self] data, response, error in
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            let result: OllamaCheck
+            if status == 200, let data = data,
+               let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                let models = (object["models"] as? [[String: Any]] ?? []).compactMap { $0["name"] as? String }.sorted()
+                result = .running(models: models)
+            } else if let error = error {
+                result = .notRunning("Ollama isn't running at \(url.host ?? "") (\(error.localizedDescription)). Open the Ollama app, then check again.")
+            } else {
+                result = .notRunning("Something answered at that address, but it isn't Ollama (HTTP \(status)).")
+            }
+            DispatchQueue.main.async { self?.ollama = result }
+        }.resume()
+    }
+
+    /// Whether Ollama has the chosen model (also true for "name" when "name:latest" is installed).
+    func ollamaHas(_ model: String) -> Bool? {
+        guard case .running(let models) = ollama else { return nil }
+        return models.contains(model) || models.contains(model + ":latest")
+    }
+
+    var isTestingLocalModel: Bool {
+        if case .running = localTest { return true }
+        return false
+    }
+
+    /// Runs the local model on the pages from the last sync and compares its list with the current one.
+    /// The list itself isn't changed.
+    func testLocalModel() {
+        guard !isTestingLocalModel else { return }
+        guard !lastPayload.isEmpty, !lastSystem.isEmpty else {
+            localTest = .failed("Sync once first, so there are school pages to test with.")
+            return
+        }
+        let model = settings.localModelName
+        let reference = saved.items.filter { !$0.title.isEmpty }
+        let referenceName = saved.servedBy.isEmpty ? "your current list" : "your current list (made by \(saved.servedBy))"
+        let started = Date()
+        localTest = .running("Loading \(model)… The first run can take a minute.")
+        let organizer = AIOrganizer(provider: .openAI, apiKey: "", model: model, system: lastSystem, payload: lastPayload,
+                                    localServer: settings.localServerURL)
+        testOrganizer = organizer
+        organizer.start(progress: { [weak self] chars in
+            guard let self = self, self.isTestingLocalModel else { return }
+            let seconds = Int(Date().timeIntervalSince(started))
+            self.localTest = .running("\(model) is writing the list… \(chars.formatted()) characters, \(seconds) s")
+        }, completion: { [weak self] result in
+            guard let self = self else { return }
+            self.testOrganizer = nil
+            switch result {
+            case .success(let output):
+                self.localTest = .finished(LocalTestReport(model: model, referenceName: referenceName, reference: reference,
+                                                           output: output, seconds: Date().timeIntervalSince(started)))
+            case .failure(let error):
+                self.localTest = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            }
+        })
+    }
+
+    func cancelLocalTest() {
+        testOrganizer?.cancel()
+        testOrganizer = nil
+        localTest = .idle
+    }
+}
+
+/// The last instructions and pages sent to the AI.
+struct LastAIInput: Codable {
+    var system: String
+    var payload: String
+    var date: Date
+}
+
+/// How a local model's list compares with the current one, built from the same school pages.
+struct LocalTestReport: Equatable {
+    let model: String
+    let referenceName: String
+    let seconds: Double
+    let referenceCount: Int
+    let localCount: Int
+    let matched: Int
+    let sameStatus: Int
+    let sameDue: Int
+    let sameClass: Int
+    /// In the current list but not in the local model's.
+    let missed: [String]
+    /// In the local model's list but not in the current one.
+    let extra: [String]
+    /// Matched, but with a different status, due date or class.
+    let differences: [String]
+
+    init(model: String, referenceName: String, reference: [SchoolItem], output: AIOutput, seconds: Double) {
+        self.model = model
+        self.referenceName = referenceName
+        self.seconds = seconds
+        referenceCount = reference.count
+        localCount = output.items.count
+
+        func label(_ title: String, _ course: String) -> String { course.isEmpty ? title : "\(title) (\(course))" }
+        let norm = SchoolItem.normalize
+        var unused = Array(output.items.indices)
+        var matched = 0, sameStatus = 0, sameDue = 0, sameClass = 0
+        var missed: [String] = [], differences: [String] = []
+
+        for item in reference {
+            let title = norm(item.title), course = norm(item.course)
+            // Same title and class, then same title, then one title containing the other in the same class.
+            let candidates: [(AIItem) -> Bool] = [
+                { norm($0.title) == title && norm($0.course) == course },
+                { norm($0.title) == title },
+                { let t = norm($0.title)
+                  return norm($0.course) == course && min(t.count, title.count) >= 6 && (t.contains(title) || title.contains(t)) },
+            ]
+            var found: Int?
+            for test in candidates {
+                if let i = unused.first(where: { test(output.items[$0]) }) { found = i; break }
+            }
+            guard let index = found else {
+                missed.append(label(item.title, item.course))
+                continue
+            }
+            unused.removeAll { $0 == index }
+            matched += 1
+            let other = output.items[index]
+            var notes: [String] = []
+            if other.status == item.status.rawValue { sameStatus += 1 } else { notes.append("status \(item.status.rawValue) → \(other.status)") }
+            if String(other.due.trimmed.prefix(10)) == item.dueDay { sameDue += 1 } else {
+                notes.append("due \(item.dueDay.isEmpty ? "none" : item.dueDay) → \(other.due.isEmpty ? "none" : String(other.due.prefix(10)))")
+            }
+            if norm(other.course) == course { sameClass += 1 } else { notes.append("class “\(item.course)” → “\(other.course)”") }
+            if !notes.isEmpty { differences.append(label(item.title, item.course) + ": " + notes.joined(separator: ", ")) }
+        }
+        self.matched = matched
+        self.sameStatus = sameStatus
+        self.sameDue = sameDue
+        self.sameClass = sameClass
+        self.missed = missed
+        self.extra = unused.map { label(output.items[$0].title, output.items[$0].course) }
+        self.differences = differences
+    }
+
+    /// Share of the current list the local model got fully right (found, with the same status, due day and class).
+    var score: Int {
+        guard referenceCount > 0 else { return 0 }
+        let right = matched - differences.count
+        return Int((Double(max(0, right)) / Double(referenceCount) * 100).rounded())
+    }
+
+    var verdict: String {
+        if referenceCount == 0 { return "Your current list is empty, so there's nothing to compare with." }
+        switch score {
+        case 90...: return "Very close to \(referenceName). Worth using."
+        case 75..<90: return "Mostly right, with some mistakes. Check the differences before relying on it."
+        case 50..<75: return "Misses or gets wrong a lot. Try a larger model."
+        default: return "Not reliable for your school pages. Try a larger model, or keep using the cloud AI."
+        }
+    }
+
+    var text: String {
+        var out = "Local model test: \(model)\n"
+        out += "Compared with \(referenceName), from the same school pages.\n"
+        out += "Score: \(score)% fully right · took \(Int(seconds.rounded())) s\n"
+        out += "Items: \(localCount) from \(model), \(referenceCount) in the current list, \(matched) matched\n"
+        out += "Of matched: \(sameStatus) same status, \(sameDue) same due day, \(sameClass) same class\n"
+        if !missed.isEmpty { out += "\nMissed (\(missed.count)):\n" + missed.map { "- " + $0 }.joined(separator: "\n") + "\n" }
+        if !extra.isEmpty { out += "\nExtra (\(extra.count)):\n" + extra.map { "- " + $0 }.joined(separator: "\n") + "\n" }
+        if !differences.isEmpty { out += "\nDifferent (\(differences.count)):\n" + differences.map { "- " + $0 }.joined(separator: "\n") + "\n" }
+        return out
     }
 }

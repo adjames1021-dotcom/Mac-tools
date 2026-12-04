@@ -135,6 +135,8 @@ enum AIError: LocalizedError {
     case refused(String)
     case cutOff
     case unreadable
+    /// From Ollama (a model running on this Mac).
+    case local(String)
 
     var errorDescription: String? {
         switch self {
@@ -168,17 +170,22 @@ enum AIError: LocalizedError {
             return "The list was too long to finish. Lower “Keep done work for” under Setup and sync again."
         case .unreadable:
             return "The AI's answer couldn't be read. Try syncing again."
+        case .local(let message):
+            return message
         }
     }
 }
 
-/// Sends the scraped pages to Claude or ChatGPT with a streaming request and parses the structured list it returns.
+/// Sends the scraped pages to Claude, ChatGPT or a local model (Ollama) with a streaming request and parses the
+/// structured list it returns.
 final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let provider: AIProvider
     private let apiKey: String
     private let model: String
     private let system: String
     private let payload: String
+    /// Ollama's address when a local model builds the list (then `provider` and `apiKey` aren't used).
+    private let localServer: URL?
 
     // Used on the main thread only.
     private var progress: ((Int) -> Void)?
@@ -196,13 +203,24 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private var stopReason = ""
     private var servedBy = ""
     private var streamError: (message: String, type: String)?
+    private var thinking = 0
 
-    init(provider: AIProvider, apiKey: String, model: String, system: String, payload: String) {
+    init(provider: AIProvider, apiKey: String, model: String, system: String, payload: String, localServer: URL? = nil) {
         self.provider = provider
         self.apiKey = apiKey
         self.model = model
         self.system = system
         self.payload = payload
+        self.localServer = localServer
+    }
+
+    /// Room for the instructions, the pages and the answer. Ollama otherwise uses a small default and quietly
+    /// cuts off the start of a long prompt. Scraped text with links runs about 3 characters per token.
+    private var localContextSize: Int {
+        let input = (system.count + payload.count) / 3
+        let needed = input + 16_384
+        let rounded = (needed + 8_191) / 8_192 * 8_192
+        return min(131_072, max(16_384, rounded))
     }
 
     func start(progress: @escaping (Int) -> Void, completion: @escaping (Result<AIOutput, Error>) -> Void) {
@@ -225,6 +243,27 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private func makeRequest() -> URLRequest? {
         var request: URLRequest
         var body: [String: Any]
+        if let server = localServer {
+            // Ollama's own chat API: it streams one JSON object per line and takes the context size and schema.
+            request = URLRequest(url: server.appendingPathComponent("api/chat"))
+            let messages: [[String: Any]] = [
+                ["role": "system", "content": system],
+                ["role": "user", "content": payload],
+            ]
+            body = [
+                "model": model,
+                "stream": true,
+                "messages": messages,
+                "format": SchoolPrompt.schema,
+                "options": ["num_ctx": localContextSize, "temperature": 0] as [String: Any],
+                "keep_alive": "10m",
+            ]
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "content-type")
+            guard let data = try? JSONSerialization.data(withJSONObject: body) else { return nil }
+            request.httpBody = data
+            return request
+        }
         switch provider {
         case .claude:
             guard let url = URL(string: "https://api.anthropic.com/v1/messages") else { return nil }
@@ -282,13 +321,15 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         stopReason = ""
         servedBy = model
         streamError = nil
+        thinking = 0
         guard let request = makeRequest() else {
             deliver(.failure(AIError.unreadable))
             return
         }
         let config = URLSessionConfiguration.ephemeral
-        config.timeoutIntervalForRequest = 300
-        config.timeoutIntervalForResource = 1800
+        // A local model can read for many minutes before it writes anything.
+        config.timeoutIntervalForRequest = localServer == nil ? 300 : 1200
+        config.timeoutIntervalForResource = localServer == nil ? 1800 : 3600
         let queue = OperationQueue()
         queue.maxConcurrentOperationCount = 1
         let session = URLSession(configuration: config, delegate: self, delegateQueue: queue)
@@ -320,10 +361,34 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         }
         if let error = error {
             if (error as NSError).code == NSURLErrorCancelled { return }
+            if let server = localServer {
+                let message = received == 0
+                    ? "Couldn't reach Ollama at \(server.absoluteString) (\(error.localizedDescription)). Open the Ollama app, then try again."
+                    : "The local model stopped answering: \(error.localizedDescription)"
+                retryOrFail(AIError.local(message), retryable: false)
+                return
+            }
             retryOrFail(AIError.network(error.localizedDescription), retryable: received == 0)
             return
         }
         let status = (task.response as? HTTPURLResponse)?.statusCode ?? 0
+        if localServer != nil {
+            if status != 200 {
+                let message = Self.errorDetails(errorBody).message
+                if status == 404 || message.contains("not found") {
+                    retryOrFail(AIError.local("Ollama doesn't have the model \(model) yet. In Terminal, run: ollama pull \(model)"), retryable: false)
+                } else {
+                    retryOrFail(AIError.local("Ollama reported an error (\(status)): \(message)"), retryable: false)
+                }
+                return
+            }
+            if let streamError = streamError {
+                retryOrFail(AIError.local("Ollama reported an error: \(streamError.message)"), retryable: false)
+                return
+            }
+            finishParsing()
+            return
+        }
         if status != 200 {
             let details = Self.errorDetails(errorBody)
             let retryable = [408, 409, 429, 500, 502, 503, 504, 529].contains(status) && details.type != "insufficient_quota"
@@ -343,6 +408,13 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private func handle(_ raw: String) {
         var line = raw
         if line.hasSuffix("\r") { line.removeLast() }
+        if localServer != nil {
+            if let data = line.data(using: .utf8),
+               let event = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] {
+                handleOllama(event)
+            }
+            return
+        }
         guard line.hasPrefix("data:") else { return }
         let json = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
         guard json != "[DONE]", let data = json.data(using: .utf8),
@@ -392,10 +464,31 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
         if let reason = choice["finish_reason"] as? String { stopReason = reason }
     }
 
+    private func handleOllama(_ event: [String: Any]) {
+        if let message = event["error"] as? String {
+            streamError = (message, "")
+            return
+        }
+        if let message = event["message"] as? [String: Any] {
+            if let piece = message["content"] as? String, !piece.isEmpty { append(piece) }
+            // Thinking models reason first; count it so progress keeps moving.
+            if let piece = message["thinking"] as? String, !piece.isEmpty {
+                thinking += piece.count
+                reportProgress()
+            }
+        }
+        if event["done"] as? Bool == true, let reason = event["done_reason"] as? String { stopReason = reason }
+    }
+
     private func append(_ piece: String) {
         text += piece
         received += piece.count
-        let count = received
+        reportProgress()
+    }
+
+    /// Characters written so far (a local model's thinking included), at most four times a second.
+    private func reportProgress() {
+        let count = received + thinking
         DispatchQueue.main.async {
             guard Date().timeIntervalSince(self.lastProgress) > 0.25 else { return }
             self.lastProgress = Date()
@@ -423,6 +516,10 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
             json = String(json[start...end])
         }
         guard let answer = try? JSONDecoder().decode(Answer.self, from: Data(json.utf8)) else {
+            if localServer != nil {
+                deliver(.failure(AIError.local("\(model)'s answer couldn't be read as a list. Try again, or pick a larger model.")))
+                return
+            }
             deliver(.failure(AIError.unreadable))
             return
         }
@@ -430,6 +527,10 @@ final class AIOrganizer: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     }
 
     private static func errorDetails(_ data: Data) -> (message: String, type: String) {
+        if let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let message = object["error"] as? String {
+            return (message, "")   // Ollama: {"error": "…"}
+        }
         guard let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
               let error = object["error"] as? [String: Any] else {
             let text = String(decoding: data.prefix(300), as: UTF8.self).trimmed

@@ -61,7 +61,7 @@ struct SchoolPlannerView: View {
             }
         }
         .onAppear {
-            if !planner.hasKey(planner.settings.provider) { tab = .setup }
+            if !planner.canSync { tab = .setup }
         }
         .sheet(item: $editing) { target in
             SchoolItemEditor(original: target.item)
@@ -707,6 +707,7 @@ struct SchoolSetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             aiCard
+            localModelCard
             SchoolAppleIntelligenceCard()
             classroomCard
             campusCard
@@ -751,11 +752,18 @@ struct SchoolSetupView: View {
 
     private var aiCard: some View {
         Card(title: "AI That Organizes Your List", icon: "sparkles") {
-            Picker("Use", selection: $planner.settings.provider) {
-                ForEach(AIProvider.allCases) { Text($0.title).tag($0) }
+            Picker("Use", selection: engine) {
+                ForEach(AIProvider.allCases) { Text($0.title).tag($0.rawValue) }
+                Text("Local Model").tag("local")
             }
             .pickerStyle(.segmented)
-            .frame(maxWidth: 420)
+            .frame(maxWidth: 560)
+
+            if planner.settings.useLocalModel {
+                Text("Syncs with \(planner.settings.localModelName) running on this Mac through Ollama: free, and your school pages never leave your Mac. Set it up under Local Model below.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else {
 
             HStack {
                 SecureField(planner.hasKey(provider) ? "Saved – paste a new key to replace it" : "\(provider.companyName) API key (\(provider.keyPlaceholder))",
@@ -801,7 +809,148 @@ struct SchoolSetupView: View {
             Text("Each sync sends the text of your school pages to \(provider.companyName) to sort into your list, and uses your API credit. Syncs that find nothing new are skipped for free.")
                 .font(.caption)
                 .foregroundStyle(.secondary)
+            }
         }
+    }
+
+    /// Claude, ChatGPT or the local model.
+    private var engine: Binding<String> {
+        Binding(
+            get: { planner.settings.useLocalModel ? "local" : planner.settings.provider.rawValue },
+            set: { value in
+                if value == "local" {
+                    planner.settings.useLocalModel = true
+                    if planner.ollama == .unknown { planner.checkOllama() }
+                } else {
+                    planner.settings.useLocalModel = false
+                    planner.settings.provider = AIProvider(rawValue: value) ?? .claude
+                }
+            })
+    }
+
+    private var localModelCard: some View {
+        Card(title: "Local Model (Ollama)", icon: "desktopcomputer") {
+            Text("Run an AI model on this Mac instead of paying for ChatGPT or Claude. Install the free Ollama app, download a model, then test it on your last sync to see how it compares before you switch.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Text("Model")
+                TextField(SchoolModels.localDefault, text: $planner.settings.localModel)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 180)
+                Menu("Suggestions") {
+                    ForEach(SchoolModels.local) { model in
+                        Button(model.name) { planner.settings.localModel = model.id }
+                    }
+                }
+                .fixedSize()
+            }
+            HStack {
+                Text("Ollama address")
+                TextField(SchoolModels.localServerDefault, text: $planner.settings.localServer)
+                    .textFieldStyle(.roundedBorder)
+                    .frame(width: 220)
+                Button(planner.ollama == .checking ? "Checking…" : "Check Ollama") { planner.checkOllama() }
+                    .disabled(planner.ollama == .checking)
+                Link("Get Ollama", destination: URL(string: "https://ollama.com/download")!)
+            }
+            ollamaStatus
+            Divider()
+            HStack(spacing: 8) {
+                Button {
+                    planner.testLocalModel()
+                } label: {
+                    Label("Test on Last Sync", systemImage: "checklist")
+                }
+                .disabled(planner.isTestingLocalModel || planner.lastPayload.isEmpty)
+                if planner.isTestingLocalModel {
+                    ProgressView().controlSize(.small)
+                    Button("Stop") { planner.cancelLocalTest() }
+                }
+                Spacer()
+            }
+            Text(planner.lastPayload.isEmpty
+                 ? "Sync once (with any AI) first – the test reuses the pages that sync read."
+                 : "Runs \(planner.settings.localModelName) on the pages read \(planner.lastPayloadDate.map { SchoolDates.relative($0) } ?? "last time") and compares its list with your current one. Your list isn't changed.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            localTestResult
+        }
+    }
+
+    @ViewBuilder
+    private var ollamaStatus: some View {
+        let model = planner.settings.localModelName
+        switch planner.ollama {
+        case .unknown, .checking:
+            EmptyView()
+        case .notRunning(let message):
+            Label(message, systemImage: "exclamationmark.circle").font(.caption).foregroundStyle(.orange)
+        case .running(let models):
+            if planner.ollamaHas(model) == true {
+                Label("Ollama is running and has \(model).", systemImage: "checkmark.circle.fill")
+                    .font(.caption).foregroundStyle(.green)
+            } else {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Ollama is running, but \(model) isn't downloaded yet. In Terminal, run:", systemImage: "arrow.down.circle")
+                        .font(.caption).foregroundStyle(.orange)
+                    HStack {
+                        Text("ollama pull \(model)").font(.system(.caption, design: .monospaced)).textSelection(.enabled)
+                        CopyButton(text: "ollama pull \(model)").controlSize(.small)
+                    }
+                    if !models.isEmpty {
+                        Text("Installed: " + models.joined(separator: ", ")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var localTestResult: some View {
+        switch planner.localTest {
+        case .idle:
+            EmptyView()
+        case .running(let message):
+            Text(message).font(.callout).foregroundStyle(.secondary)
+        case .failed(let message):
+            Label(message, systemImage: "exclamationmark.triangle").font(.callout).foregroundStyle(.orange)
+        case .finished(let report):
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    Text("\(report.score)%").font(.title2.bold())
+                        .foregroundColor(report.score >= 90 ? .green : report.score >= 75 ? .orange : .red)
+                    Text("fully right · \(Int(report.seconds.rounded())) s").foregroundStyle(.secondary)
+                    Spacer()
+                    CopyButton(text: report.text, label: "Copy Report")
+                }
+                Text(report.verdict).font(.callout)
+                Text("\(report.localCount) items from \(report.model), \(report.referenceCount) in \(report.referenceName). \(report.matched) matched: \(report.sameStatus) with the same status, \(report.sameDue) the same due day, \(report.sameClass) the same class.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                if !report.missed.isEmpty {
+                    DisclosureGroup("Missed (\(report.missed.count))") { reportList(report.missed) }.font(.callout)
+                }
+                if !report.extra.isEmpty {
+                    DisclosureGroup("Extra – not in your current list (\(report.extra.count))") { reportList(report.extra) }.font(.callout)
+                }
+                if !report.differences.isEmpty {
+                    DisclosureGroup("Different (\(report.differences.count))") { reportList(report.differences) }.font(.callout)
+                }
+            }
+            .padding(10)
+            .background(RoundedRectangle(cornerRadius: 8).fill(Color.primary.opacity(0.04)))
+        }
+    }
+
+    private func reportList(_ lines: [String]) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            ForEach(Array(lines.enumerated()), id: \.offset) { _, line in
+                Text("• " + line).font(.caption).textSelection(.enabled)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 
     private func saveKey() {
