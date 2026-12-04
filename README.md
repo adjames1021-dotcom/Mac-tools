@@ -106,6 +106,7 @@ MacTools also has a **menu bar icon** (🔧) for quick start/stop, and it keeps 
   - **Edit anything**: right-click (or click the pencil) to change an item's due date, title, class, how much it counts, which list it's in, notes or link. Your edits stay after every sync; the school sites aren't changed. **Add your own items**, **hide** ones you don't care about, and **search**.
   - **Only this quarter**: shows just the work due in the current grading period, with the dates taken from Infinite Campus (or set them yourself).
   - Each class gets its own color from your theme. A progress bar shows each step. It can also sync automatically, notify you about new work, remind you every evening about what's due tomorrow, and copy the list as Markdown.
+  - **Apple Intelligence** (macOS 26 or later, on a Mac with Apple silicon and Apple Intelligence turned on): **Plan My Day** suggests what to work on first today, and right-click an assignment ▸ **Help Me Start** for steps to get it done. It runs on your Mac – free, private, no API key. Syncing still uses Claude or ChatGPT, because Apple's on-device model can only read a few pages of text at once. To include it, build with the macOS 26 (or later) Command Line Tools.
 - **Clipboard History**: a searchable list with pinning. It skips passwords copied from password managers.
 - **Quick Notes**: a scratchpad that saves automatically, with search and export.
 - **Timers**: stopwatch with laps, a countdown with spoken alerts, and a Pomodoro focus timer.

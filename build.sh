@@ -197,10 +197,17 @@ if [[ $LITE -eq 1 ]]; then
   lipo -create -output "$TMP_BIN" "$TMP_BIN.arm64" "$TMP_BIN.x86_64"
   rm -f "$TMP_BIN.arm64" "$TMP_BIN.x86_64"
 else
+# Apple Intelligence (School To-Do) needs the macOS 26 SDK. Weak-link it so MacTools still opens on older macOS.
+AI_FLAGS=()
+if [[ -d "$SDK/System/Library/Frameworks/FoundationModels.framework" ]]; then
+  AI_FLAGS=(-Xfrontend -disable-autolink-framework -Xfrontend FoundationModels
+            -Xlinker -weak_framework -Xlinker FoundationModels)
+fi
 echo "🔨 Building MacTools $VERSION for $ARCH (${#SOURCES[@]} files). This takes a minute or two…"
 "$SWIFTC" -O -swift-version 5 -parse-as-library \
   -sdk "$SDK" -target "$ARCH-apple-macos$MIN_MACOS" \
   -module-name "$APP_NAME" \
+  ${AI_FLAGS[@]+"${AI_FLAGS[@]}"} \
   -o "$TMP_BIN" "${SOURCES[@]}"
 fi
 

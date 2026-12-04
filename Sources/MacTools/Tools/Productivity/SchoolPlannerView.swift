@@ -12,6 +12,7 @@ struct SchoolPlannerView: View {
     @ObservedObject private var planner = SchoolPlanner.shared
     @ObservedObject private var themes = ThemeManager.shared
     @ObservedObject private var christmas = ChristmasManager.shared
+    @ObservedObject private var assistant = SchoolAssistant.shared
     @State private var tab: Tab = .todo
     @State private var search = ""
     @State private var editing: EditTarget?
@@ -49,6 +50,7 @@ struct SchoolPlannerView: View {
 
             if tab != .setup {
                 listTools
+                if assistant.showPlan { SchoolPlanCard() }
                 quarterBanner
             }
             switch tab {
@@ -63,6 +65,10 @@ struct SchoolPlannerView: View {
         }
         .sheet(item: $editing) { target in
             SchoolItemEditor(original: target.item)
+                .themedRoot()
+        }
+        .sheet(item: $assistant.helpItem) { item in
+            SchoolHelpSheet(item: item)
                 .themedRoot()
         }
     }
@@ -96,6 +102,16 @@ struct SchoolPlannerView: View {
                     .help("Bring back everything you hid")
             }
             Spacer()
+            let ai = assistant.status
+            if ai != .notBuilt && tab != .done {
+                Button {
+                    assistant.planMyDay()
+                } label: {
+                    Label("Plan My Day", systemImage: "sparkles")
+                }
+                .disabled(!ai.isReady || assistant.planning)
+                .help(ai.isReady ? "Apple Intelligence suggests what to work on first today, on this Mac" : ai.reason)
+            }
         }
     }
 
@@ -461,6 +477,13 @@ struct SchoolItemRow: View {
             Button("Edit…") { onEdit(item) }
             Button(checked ? "Uncheck" : "Check Off") { planner.toggleChecked(item) }
                 .disabled(doneAtSchool && !checked)
+            if status != .done && AppleIntelligence.status != .notBuilt {
+                let ai = AppleIntelligence.status
+                Button(ai.isReady ? "Help Me Start (Apple Intelligence)…" : "Help Me Start – \(ai.reason)") {
+                    SchoolAssistant.shared.helpItem = item
+                }
+                .disabled(!ai.isReady)
+            }
             if let link = item.link {
                 Divider()
                 Button("Open in Browser") { NSWorkspace.shared.open(link) }
@@ -684,6 +707,7 @@ struct SchoolSetupView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
             aiCard
+            SchoolAppleIntelligenceCard()
             classroomCard
             campusCard
             quarterCard
